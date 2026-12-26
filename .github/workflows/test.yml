@@ -1,0 +1,68 @@
+name: Test
+on:
+  # 仅手动按需触发，避免推送或打标签时与全平台构建叠加并发
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      max-parallel: 2
+      # Upstream runs six systems against four Go versions. Only what releases
+      # are built with is kept here: Go 1.26, plus 1.25 for the Windows 7
+      # builds. Upstream still covers the other versions for the shared code.
+      matrix:
+        include:
+          - { os: ubuntu-latest, go-version: '1.26' } # amd64 linux
+          - { os: ubuntu-24.04-arm, go-version: '1.26' } # arm64 linux
+          - { os: windows-latest, go-version: '1.26' } # amd64 windows
+          - { os: windows-latest, go-version: '1.25' } # amd64 windows 7 toolchain
+          - { os: macos-latest, go-version: '1.26' } # arm64 macos
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    # A normal job takes well under 15 minutes. Without a limit a stuck runner
+    # holds the whole run for up to six hours.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: 0
+      GOTOOLCHAIN: local
+      # Fix mingw trying to be smart and converting paths https://github.com/moby/moby/issues/24029#issuecomment-250412919
+      MSYS_NO_PATHCONV: true
+      # Skip mihomo inbound interop test
+      SKIP_INTEROP_TEST: 1
+      # The XHTTP concurrent subtest fans out 128 simultaneous proxied round-trips.
+      # The arm64 hosted runners do not have the capacity to finish them inside the
+      # test deadline and drop connections mid-stream, so the run fails with
+      # "stream reset: connection closed: EOF" while the same subtest passes on
+      # every amd64 runner. build.yml already skips it for the same reason.
+      SKIP_CONCURRENT_TEST: ${{ contains(matrix.os, 'arm') && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-download-base-url: 'https://github.com/MetaCubeX/go/releases/download/build'
+          go-version: ${{ matrix.go-version }}
+
+      - name: Verify Go
+        run: go version && go env
+
+      - name: Remove inbound test for macOS
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          rm -rf listener/inbound/*_test.go
+
+      # One pass with the tags releases use; build.yml already runs the tests
+      # without tags. with_ebpf is Linux only, the tag selects a stub everywhere
+      # else. The root-gated eBPF tests need the separate ebpf_integration tag
+      # and run in ebpf.yml. ./... does not enter the nested module that carries
+      # the SMUX queue fix, so it is named explicitly.
+      - name: Test
+        run: go test ./... github.com/metacubex/smux -v -count=1 -tags "with_gvisor${{ runner.os == 'Linux' && ',with_ebpf' || '' }}"
