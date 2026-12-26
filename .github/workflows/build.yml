@@ -22,6 +22,11 @@ on:
         type: boolean
         description: "是否同步构建并推送多架构 Docker 镜像至 GHCR"
         default: true
+      reuse_run_id:
+        type: string
+        description: "可选：填入已有 workflow run ID，直接复用其已编译的全部平台产物发布/构建镜像（跳过 46 个平台重新编译）"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -156,6 +161,7 @@ jobs:
           echo "channel=${OUT_CHANNEL} version=${VERSION} package=${PACKAGE_VERSION}-smart"
 
   build:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [prepare]
@@ -221,13 +227,6 @@ jobs:
           - { goos: android, goarch: amd64, ndk: x86_64-linux-android34, output: amd64 }
           - { goos: android, goarch: arm, ndk: armv7a-linux-androideabi34, output: armv7 }
           - { goos: android, goarch: arm64, ndk: aarch64-linux-android34, output: arm64-v8 }
-
-          # Go 1.25 with special patch can work on Windows 7
-          # https://github.com/MetaCubeX/go/commits/release-branch.go1.25/
-          - { goos: windows, goarch: '386', output: '386-go125', goversion: '1.25' }
-          - { goos: windows, goarch: amd64, goamd64: v1, output: amd64-v1-go125, goversion: '1.25' }
-          - { goos: windows, goarch: amd64, goamd64: v2, output: amd64-v2-go125, goversion: '1.25' }
-          - { goos: windows, goarch: amd64, goamd64: v3, output: amd64-v3-go125, goversion: '1.25' }
 
     steps:
     - uses: actions/checkout@v6
@@ -405,13 +404,23 @@ jobs:
 
   Upload-Prerelease:
     permissions: write-all
-    if: ${{ github.ref_type == 'branch' && github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'release') }}
-    needs: [build]
+    if: ${{ needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && !cancelled() && github.ref_type == 'branch' && github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'release') }}
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
-    - name: Download all workflow run artifacts
+    - name: Download all workflow run artifacts (current run)
+      if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '') }}
       uses: actions/download-artifact@v8
       with:
+        path: bin/
+        merge-multiple: true
+
+    - name: Download all workflow run artifacts (reused run)
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '' }}
+      uses: actions/download-artifact@v8
+      with:
+        run-id: ${{ inputs.reuse_run_id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
         path: bin/
         merge-multiple: true
 
@@ -471,7 +480,7 @@ jobs:
 
   Upload-Release:
     permissions: write-all
-    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'release') || (github.event_name == 'push' && github.ref_type == 'tag') }}
+    if: ${{ needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && !cancelled() && ((github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'release') || (github.event_name == 'push' && github.ref_type == 'tag')) }}
     needs: [prepare, build]
     runs-on: ubuntu-latest
     env:
@@ -502,6 +511,32 @@ jobs:
               echo "::error::prepared version ${CURRENTVERSION} is not the pushed tag ${{ github.ref_name }}"
               exit 1
             fi
+          fi
+
+      - name: Download all workflow run artifacts (current run)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '') }}
+        uses: actions/download-artifact@v8
+        with:
+          path: bin/
+          merge-multiple: true
+
+      - name: Download all workflow run artifacts (reused run)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: bin/
+          merge-multiple: true
+
+      - name: Verify downloaded artifacts
+        run: |
+          set -euo pipefail
+          count=$(find bin -maxdepth 1 -type f | wc -l)
+          echo "Downloaded artifact files: ${count}"
+          if [ "${count}" -eq 0 ]; then
+            echo "::error::No artifact files downloaded into bin/"
+            exit 1
           fi
 
       - name: Get the previous release tag
@@ -537,11 +572,6 @@ jobs:
           fi
           cat release.md
 
-      - uses: actions/download-artifact@v8
-        with:
-          path: bin/
-          merge-multiple: true
-
       - name: Calculate checksums
         run: |
           cd bin/
@@ -560,7 +590,7 @@ jobs:
           body_path: release.md
 
   Docker:
-    if: ${{ !startsWith(github.event_name, 'pull_request') && (github.event_name != 'workflow_dispatch' || inputs.build_docker == true) }}
+    if: ${{ needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && !cancelled() && !startsWith(github.event_name, 'pull_request') && (github.event_name != 'workflow_dispatch' || inputs.build_docker == true) }}
     permissions: write-all
     timeout-minutes: 30
     needs: [prepare, build]
@@ -574,8 +604,19 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v8
+      - name: Download artifacts (current run)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '') }}
+        uses: actions/download-artifact@v8
         with:
+          path: bin/
+          merge-multiple: true
+
+      - name: Download artifacts (reused run)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_run_id != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: bin/
           merge-multiple: true
 
