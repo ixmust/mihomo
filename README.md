@@ -24,7 +24,7 @@
 2026-12-26 与同步后的直接上游比对，**新增 136 个文件，修改 5 个，无删除**，忽略根 README、`bin/` 和换行符差异。
 
 - **Tsubasa 出站**　[适配器](adapter/outbound/tsubasa.go)复用会话承载 TCP 和 UDP，支持 FEC、多路径和端口跳跃。[解析器](adapter/parser.go)和[类型表](constant/adapters.go)接入 `type: tsubasa`。仅新增出站，对端须启用 streams，当前不支持 `dialer-proxy` 或 `transport: tcp`。
-- **传输代码**　[transport/tsubasa](transport/tsubasa) 含 199 个文件（2026-12-27 已同步至 `312-dev`，含上游 312.25 及高丢包提速修复，并修复 `netcfg/outside_windows.go` 在 `windows/386` 下的结构体 8 字节对齐）。还原模块路径并统一换行后，其余文件与 [3915610/tsubasa · `abb829e4`](https://github.com/3915610/tsubasa/tree/abb829e477ab68e806f10cf07abc2a50588ce54f) 中的同路径文件一致。
+- **传输代码**　[transport/tsubasa](transport/tsubasa) 含 199 个文件（2026-12-27 已同步至 `312-dev`，含上游 312.25 及高丢包提速修复，并修复 `netcfg/outside_windows.go` 在 `windows/386` 下的结构体 8 字节对齐与 `netcfg/journal_bsd.go` 在 `freebsd/386` 下的 `int64(tv.Sec)` 转换）。还原模块路径并统一换行后，其余文件与 [3915610/tsubasa · `abb829e4`](https://github.com/3915610/tsubasa/tree/abb829e477ab68e806f10cf07abc2a50588ce54f) 中的同路径文件一致。
 - **拨号和构建**　[ControlForOptions](component/dialer/dialer.go) 将网卡绑定、路由标记和套接字保护应用到 Tsubasa 连接。`go.mod` 的 Go 版本从 1.25.0 升到 1.26.0，增加 gVisor 依赖并更新 `go.sum`。
 
 [本地回归测试](adapter/parser_tsubasa_test.go)覆盖 Tsubasa 节点解析、UDP 能力和缺失密码校验。CNS 协议的独立服务端见 [mmmdbybyd/CNS v0.4.3](https://github.com/mmmdbybyd/CNS/tree/5077eacdc2de49104fe2564b0607e06ba621102c)。
